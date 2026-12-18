@@ -2,14 +2,45 @@ export type ViewLayout = 'continuous' | 'single' | 'two-up';
 export type AppMode = 'read' | 'organize';
 export type SideTab = 'pages' | 'bookmarks' | 'comments' | 'forms' | 'properties';
 export type ThemeMode = 'light' | 'dark';
-export type AnnotationKind = 'highlight' | 'note' | 'square' | 'freetext';
-export type ActiveDrawTool = 'select' | 'highlight' | 'note' | 'square' | 'freetext';
+
+export type AnnotationKind =
+  | 'addtext'
+  | 'highlight'
+  | 'underline'
+  | 'strikeout'
+  | 'note'
+  | 'square'
+  | 'circle'
+  | 'freetext'
+  | 'ink'
+  | 'redact'
+  | 'stamp'
+  | 'image';
+
+export type ActiveDrawTool =
+  | 'select'
+  | 'addtext'
+  | 'highlight'
+  | 'underline'
+  | 'strikeout'
+  | 'note'
+  | 'square'
+  | 'circle'
+  | 'freetext'
+  | 'ink'
+  | 'redact'
+  | 'stamp';
 
 export interface NormalizedRect {
   x: number;
   y: number;
   width: number;
   height: number;
+}
+
+export interface NormalizedPoint {
+  x: number;
+  y: number;
 }
 
 export interface AnnotationReply {
@@ -30,6 +61,22 @@ export interface CommentAnnotation {
   createdAt: string;
   status: 'open' | 'resolved';
   replies: AnnotationReply[];
+  fontSize?: number;
+  fontFamily?: 'sans' | 'serif' | 'mono';
+  strokeWidth?: number;
+  points?: NormalizedPoint[][];
+  imageDataUrl?: string;
+  stampLabel?: string;
+  redactMode?: 'black' | 'white';
+}
+
+export interface ToolStyleOptions {
+  color: string;
+  fontSize: number;
+  fontFamily: 'sans' | 'serif' | 'mono';
+  strokeWidth: number;
+  stampLabel: 'APPROVED' | 'CONFIDENTIAL' | 'DRAFT' | 'REVIEWED';
+  redactMode: 'black' | 'white';
 }
 
 export interface FormFieldItem {

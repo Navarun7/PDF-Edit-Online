@@ -1,7 +1,9 @@
 import React from 'react';
 import {
   BookOpen,
+  Circle,
   Columns2,
+  Eraser,
   FileDown,
   FileInput,
   FileOutput,
@@ -10,18 +12,25 @@ import {
   FileText,
   Files,
   Highlighter,
+  ImagePlus,
   Layers,
   MessageSquarePlus,
+  MessageSquareQuote,
   MousePointer,
+  Pen,
   PenLine,
+  PenTool,
   Printer,
   RotateCw,
   Scissors,
   Settings2,
   ShieldCheck,
   Square,
+  Stamp,
   StickyNote,
+  Strikethrough,
   Type,
+  Underline,
 } from 'lucide-react';
 import type { ActiveDrawTool, AppMode, DocumentTab } from '../types/pdf';
 
@@ -38,6 +47,8 @@ interface ToolsSidebarProps {
   onOpenSplit: () => void;
   onOpenCombine: () => void;
   onOpenProperties: () => void;
+  onOpenSignature: () => void;
+  onInsertImage: () => void;
   onOpenSideTab: (tab: 'pages' | 'bookmarks' | 'comments' | 'forms' | 'properties') => void;
   onSavePdf: () => void;
   onExportText: () => void;
@@ -89,6 +100,8 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
   onOpenSplit,
   onOpenCombine,
   onOpenProperties,
+  onOpenSignature,
+  onInsertImage,
   onOpenSideTab,
   onSavePdf,
   onExportText,
@@ -106,31 +119,113 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
       </div>
 
       <div className="p-2 space-y-4">
-        {/* Read & Navigate */}
+        {/* Edit Content & Markup */}
         <div>
           <div className="px-2 pb-1 text-[10px] font-semibold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
-            Read &amp; Navigate
+            Edit &amp; Annotate
           </div>
           <div className="space-y-0.5">
             <ToolRow
-              icon={<FileSearch className="w-3.5 h-3.5" />}
-              label="Find in document"
-              shortcut="Ctrl+F"
+              icon={<MousePointer className="w-3.5 h-3.5" />}
+              label="Select / Move items"
+              active={drawTool === 'select'}
               disabled={!hasDoc}
-              onClick={onOpenFind}
+              onClick={() => onSetDrawTool('select')}
             />
             <ToolRow
-              icon={<BookOpen className="w-3.5 h-3.5" />}
-              label="Read mode"
-              active={Boolean(activeTab?.readMode)}
+              icon={<Type className="w-3.5 h-3.5" />}
+              label="Add text"
+              active={drawTool === 'addtext'}
               disabled={!hasDoc}
-              onClick={onToggleReadMode}
+              onClick={() => onSetDrawTool('addtext')}
             />
             <ToolRow
-              icon={<Layers className="w-3.5 h-3.5" />}
-              label="Bookmarks & outline"
+              icon={<Pen className="w-3.5 h-3.5" />}
+              label="Draw freehand ink"
+              active={drawTool === 'ink'}
               disabled={!hasDoc}
-              onClick={() => onOpenSideTab('bookmarks')}
+              onClick={() => onSetDrawTool('ink')}
+            />
+            <ToolRow
+              icon={<PenTool className="w-3.5 h-3.5" />}
+              label="Sign document…"
+              disabled={!hasDoc}
+              onClick={onOpenSignature}
+            />
+            <ToolRow
+              icon={<ImagePlus className="w-3.5 h-3.5" />}
+              label="Insert image…"
+              disabled={!hasDoc}
+              onClick={onInsertImage}
+            />
+            <ToolRow
+              icon={<Stamp className="w-3.5 h-3.5" />}
+              label="Place stamp"
+              active={drawTool === 'stamp'}
+              disabled={!hasDoc}
+              onClick={() => onSetDrawTool('stamp')}
+            />
+            <ToolRow
+              icon={<Eraser className="w-3.5 h-3.5" />}
+              label="Redact / Whiteout"
+              active={drawTool === 'redact'}
+              disabled={!hasDoc}
+              onClick={() => onSetDrawTool('redact')}
+            />
+            <ToolRow
+              icon={<Highlighter className="w-3.5 h-3.5" />}
+              label="Highlight area"
+              active={drawTool === 'highlight'}
+              disabled={!hasDoc}
+              onClick={() => onSetDrawTool('highlight')}
+            />
+            <ToolRow
+              icon={<Underline className="w-3.5 h-3.5" />}
+              label="Underline"
+              active={drawTool === 'underline'}
+              disabled={!hasDoc}
+              onClick={() => onSetDrawTool('underline')}
+            />
+            <ToolRow
+              icon={<Strikethrough className="w-3.5 h-3.5" />}
+              label="Strikeout"
+              active={drawTool === 'strikeout'}
+              disabled={!hasDoc}
+              onClick={() => onSetDrawTool('strikeout')}
+            />
+            <ToolRow
+              icon={<StickyNote className="w-3.5 h-3.5" />}
+              label="Sticky note"
+              active={drawTool === 'note'}
+              disabled={!hasDoc}
+              onClick={() => onSetDrawTool('note')}
+            />
+            <ToolRow
+              icon={<MessageSquareQuote className="w-3.5 h-3.5" />}
+              label="Text callout box"
+              active={drawTool === 'freetext'}
+              disabled={!hasDoc}
+              onClick={() => onSetDrawTool('freetext')}
+            />
+            <ToolRow
+              icon={<Square className="w-3.5 h-3.5" />}
+              label="Rectangle"
+              active={drawTool === 'square'}
+              disabled={!hasDoc}
+              onClick={() => onSetDrawTool('square')}
+            />
+            <ToolRow
+              icon={<Circle className="w-3.5 h-3.5" />}
+              label="Circle / Ellipse"
+              active={drawTool === 'circle'}
+              disabled={!hasDoc}
+              onClick={() => onSetDrawTool('circle')}
+            />
+            <ToolRow
+              icon={<MessageSquarePlus className="w-3.5 h-3.5" />}
+              label="View all comments"
+              disabled={!hasDoc}
+              onClick={() => onOpenSideTab('comments')}
             />
           </div>
         </div>
@@ -180,60 +275,39 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
           </div>
         </div>
 
-        {/* Comment & Markup */}
+        {/* Read & Navigate */}
         <div>
           <div className="px-2 pb-1 text-[10px] font-semibold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
-            Comment &amp; Markup
+            Read &amp; Navigate
           </div>
           <div className="space-y-0.5">
             <ToolRow
-              icon={<MousePointer className="w-3.5 h-3.5" />}
-              label="Select & read"
-              active={drawTool === 'select'}
+              icon={<FileSearch className="w-3.5 h-3.5" />}
+              label="Find in document"
+              shortcut="Ctrl+F"
               disabled={!hasDoc}
-              onClick={() => onSetDrawTool('select')}
+              onClick={onOpenFind}
             />
             <ToolRow
-              icon={<Highlighter className="w-3.5 h-3.5" />}
-              label="Highlight area"
-              active={drawTool === 'highlight'}
+              icon={<BookOpen className="w-3.5 h-3.5" />}
+              label="Read mode"
+              active={Boolean(activeTab?.readMode)}
               disabled={!hasDoc}
-              onClick={() => onSetDrawTool('highlight')}
+              onClick={onToggleReadMode}
             />
             <ToolRow
-              icon={<StickyNote className="w-3.5 h-3.5" />}
-              label="Sticky note"
-              active={drawTool === 'note'}
+              icon={<Layers className="w-3.5 h-3.5" />}
+              label="Bookmarks & outline"
               disabled={!hasDoc}
-              onClick={() => onSetDrawTool('note')}
-            />
-            <ToolRow
-              icon={<Square className="w-3.5 h-3.5" />}
-              label="Rectangle markup"
-              active={drawTool === 'square'}
-              disabled={!hasDoc}
-              onClick={() => onSetDrawTool('square')}
-            />
-            <ToolRow
-              icon={<Type className="w-3.5 h-3.5" />}
-              label="Text callout"
-              active={drawTool === 'freetext'}
-              disabled={!hasDoc}
-              onClick={() => onSetDrawTool('freetext')}
-            />
-            <ToolRow
-              icon={<MessageSquarePlus className="w-3.5 h-3.5" />}
-              label="View all comments"
-              disabled={!hasDoc}
-              onClick={() => onOpenSideTab('comments')}
+              onClick={() => onOpenSideTab('bookmarks')}
             />
           </div>
         </div>
 
-        {/* Forms & Document */}
+        {/* Forms & Export */}
         <div>
           <div className="px-2 pb-1 text-[10px] font-semibold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
-            Forms &amp; Export
+            Forms &amp; Download
           </div>
           <div className="space-y-0.5">
             <ToolRow
@@ -244,7 +318,7 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
             />
             <ToolRow
               icon={<ShieldCheck className="w-3.5 h-3.5" />}
-              label="Properties & security"
+              label="Properties & metadata"
               disabled={!hasDoc}
               onClick={onOpenProperties}
             />
@@ -256,7 +330,7 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
             />
             <ToolRow
               icon={<FileDown className="w-3.5 h-3.5" />}
-              label="Save / Download PDF"
+              label="Download Edited PDF"
               shortcut="Ctrl+S"
               disabled={!hasDoc}
               onClick={onSavePdf}
@@ -279,7 +353,7 @@ export const ToolsSidebar: React.FC<ToolsSidebarProps> = ({
 
       <div className="mt-auto p-3 border-t border-zinc-300/80 dark:border-zinc-800 text-[11px] text-zinc-500 dark:text-zinc-400 flex items-center gap-2">
         <Settings2 className="w-3.5 h-3.5 shrink-0" />
-        <span>100% client-side. Files stay in your browser.</span>
+        <span>100% client-side. Edits export directly to PDF.</span>
       </div>
     </aside>
   );

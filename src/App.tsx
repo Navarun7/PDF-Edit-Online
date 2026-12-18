@@ -17,10 +17,12 @@ import {
 } from 'lucide-react';
 import { MenuBar } from './components/MenuBar';
 import { ToolsSidebar } from './components/ToolsSidebar';
+import { EditingToolbar } from './components/EditingToolbar';
 import { WelcomeScreen } from './components/WelcomeScreen';
 import { PdfPageCanvas } from './components/PdfPageCanvas';
 import { OrganizeGrid } from './components/OrganizeGrid';
 import { InspectorPanel } from './components/InspectorPanel';
+import { SignatureModal } from './components/SignatureModal';
 import {
   AboutModal,
   CombineModal,
@@ -52,11 +54,13 @@ import type {
   CommentAnnotation,
   DocumentMetadata,
   DocumentTab,
+  NormalizedPoint,
   NormalizedRect,
   PageTextData,
   SearchMatch,
   SideTab,
   ThemeMode,
+  ToolStyleOptions,
   ViewLayout,
 } from './types/pdf';
 
@@ -67,10 +71,22 @@ function downloadBytes(bytes: Uint8Array, filename: string, mime = 'application/
   const a = document.createElement('a');
   a.href = url;
   a.download = filename;
+  a.rel = 'noopener';
   document.body.appendChild(a);
   a.click();
   a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
+}
+
+async function exportEditedPdfBytes(tab: DocumentTab): Promise<Uint8Array> {
+  let out = tab.bytes;
+  if (tab.formFields.length > 0) {
+    out = await applyFormValuesToPdf(out, tab.formFields);
+  }
+  if (tab.annotations.length > 0) {
+    out = await bakeAnnotationsToPdf(out, tab.annotations);
+  }
+  return out;
 }
 
 export function App() {
@@ -87,6 +103,14 @@ export function App() {
   const [sideTab, setSideTab] = useState<SideTab>('pages');
   const [drawTool, setDrawTool] = useState<ActiveDrawTool>('select');
   const [selectedAnnotationId, setSelectedAnnotationId] = useState<string | null>(null);
+  const [toolStyle, setToolStyle] = useState<ToolStyleOptions>({
+    color: '#b70228',
+    fontSize: 16,
+    fontFamily: 'sans',
+    strokeWidth: 2,
+    stampLabel: 'APPROVED',
+    redactMode: 'black',
+  });
 
   // PDF.js proxies & text caches keyed by tab ID
   const [proxies, setProxies] = useState<Record<string, PDFDocumentProxy>>({});
@@ -102,11 +126,14 @@ export function App() {
   const [combineOpen, setCombineOpen] = useState(false);
   const [splitOpen, setSplitOpen] = useState(false);
   const [propertiesOpen, setPropertiesOpen] = useState(false);
+  const [signatureOpen, setSignatureOpen] = useState(false);
   const [aboutOpen, setAboutOpen] = useState(false);
   const [closingTabPrompt, setClosingTabPrompt] = useState<DocumentTab | null>(null);
-  const [pendingNoteModal, setPendingNoteModal] = useState<{
+  const [pendingTextModal, setPendingTextModal] = useState<{
+    mode: 'create' | 'edit';
+    existingId?: string;
     pageIndex: number;
-    kind: 'note' | 'freetext';
+    kind: 'addtext' | 'note' | 'freetext';
     rect: NormalizedRect;
     text: string;
   } | null>(null);
@@ -114,6 +141,7 @@ export function App() {
   const [toast, setToast] = useState<string | null>(null);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const imageInputRef = useRef<HTMLInputElement>(null);
   const findInputRef = useRef<HTMLInputElement>(null);
   const pageRefs = useRef<Record<number, HTMLDivElement | null>>({});
 
@@ -122,6 +150,11 @@ export function App() {
     [tabs, activeTabId]
   );
   const activeProxy = activeTab ? proxies[activeTab.id] ?? null : null;
+
+  const selectedAnnotation = useMemo(() => {
+    if (!activeTab || !selectedAnnotationId) return null;
+    return activeTab.annotations.find((a) => a.id === selectedAnnotationId) ?? null;
+  }, [activeTab, selectedAnnotationId]);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -175,12 +208,13 @@ export function App() {
         setProxies((prev) => ({ ...prev, [id]: analysis.proxy }));
         setTabs((prev) => [...prev, newTab]);
         setActiveTabId(id);
+        setSelectedAnnotationId(null);
+        setDrawTool('select');
         if (openSideTab) {
           setSideTab(openSideTab);
           setSideOpen(true);
         }
 
-        // Background text indexing for instant search
         extractDocumentText(analysis.proxy).then((pages) => {
           setTextCache((prev) => ({ ...prev, [id]: pages }));
         });
@@ -192,7 +226,7 @@ export function App() {
     [showToast]
   );
 
-  // Boot with PdfCraft Showcase open so the workspace immediately resembles the desktop app
+  // Boot with PdfCraft Showcase open so all desktop panels & tools are immediately visible
   const bootedRef = useRef(false);
   useEffect(() => {
     if (bootedRef.current) return;
@@ -328,7 +362,6 @@ export function App() {
     [activeTab, updateActiveTab]
   );
 
-  // Search matches across active document
   const searchMatches: SearchMatch[] = useMemo(() => {
     if (!activeTab || !findQuery.trim()) return [];
     const pages = textCache[activeTab.id] ?? [];
@@ -362,16 +395,16 @@ export function App() {
 
   const handleSavePdf = useCallback(async () => {
     if (!activeTab) return;
-    let out = activeTab.bytes;
-    if (activeTab.formFields.length > 0) {
-      out = await applyFormValuesToPdf(out, activeTab.formFields);
+    try {
+      const out = await exportEditedPdfBytes(activeTab);
+      downloadBytes(out, activeTab.name);
+      updateActiveTab((t) => ({ ...t, dirty: false }));
+      showToast(`Downloaded edited PDF: ${activeTab.name}`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Export error';
+      showToast(`Could not export PDF (${msg}); downloading base PDF`);
+      downloadBytes(activeTab.bytes, activeTab.name);
     }
-    if (activeTab.annotations.length > 0) {
-      out = await bakeAnnotationsToPdf(out, activeTab.annotations);
-    }
-    downloadBytes(out, activeTab.name);
-    updateActiveTab((t) => ({ ...t, dirty: false }));
-    showToast(`Saved ${activeTab.name}`);
   }, [activeTab, updateActiveTab, showToast]);
 
   const handleExportText = useCallback(() => {
@@ -512,19 +545,33 @@ export function App() {
   );
 
   const commitAnnotation = useCallback(
-    (pageIndex: number, kind: Exclude<ActiveDrawTool, 'select'>, rect: NormalizedRect, content: string) => {
+    (
+      pageIndex: number,
+      kind: CommentAnnotation['kind'],
+      rect: NormalizedRect,
+      content: string,
+      extra?: Partial<CommentAnnotation>
+    ) => {
       if (!activeTab) return;
       const newAnn: CommentAnnotation = {
         id: `ann-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         pageIndex,
         kind,
         rect,
-        color: kind === 'highlight' ? '#fde047' : '#b70228',
+        color:
+          extra?.color ??
+          (kind === 'highlight' && toolStyle.color === '#b70228' ? '#fde047' : toolStyle.color),
         author: 'Guest',
         content,
         createdAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
         status: 'open',
         replies: [],
+        fontSize: toolStyle.fontSize,
+        fontFamily: toolStyle.fontFamily,
+        strokeWidth: toolStyle.strokeWidth,
+        stampLabel: toolStyle.stampLabel,
+        redactMode: toolStyle.redactMode,
+        ...extra,
       };
       updateActiveTab((t) => ({
         ...t,
@@ -537,28 +584,137 @@ export function App() {
         redoStack: [],
       }));
       setSelectedAnnotationId(newAnn.id);
-      setSideTab('comments');
-      setSideOpen(true);
-      setDrawTool('select');
+      if (kind !== 'ink') {
+        setDrawTool('select');
+      }
     },
-    [activeTab, updateActiveTab]
+    [activeTab, toolStyle, updateActiveTab]
   );
 
   const handleAddAnnotation = useCallback(
-    (pageIndex: number, kind: Exclude<ActiveDrawTool, 'select'>, rect: NormalizedRect) => {
-      if (kind === 'note' || kind === 'freetext') {
-        setPendingNoteModal({ pageIndex, kind, rect, text: '' });
+    (
+      pageIndex: number,
+      kind: Exclude<ActiveDrawTool, 'select'>,
+      rect: NormalizedRect,
+      points?: NormalizedPoint[][]
+    ) => {
+      if (kind === 'addtext' || kind === 'note' || kind === 'freetext') {
+        setPendingTextModal({ mode: 'create', pageIndex, kind, rect, text: '' });
+      } else if (kind === 'ink') {
+        commitAnnotation(pageIndex, 'ink', rect, 'Freehand drawing', { points });
+      } else if (kind === 'stamp') {
+        commitAnnotation(pageIndex, 'stamp', rect, toolStyle.stampLabel, {
+          stampLabel: toolStyle.stampLabel,
+        });
+      } else if (kind === 'redact') {
+        commitAnnotation(pageIndex, 'redact', rect, 'Redacted area', {
+          redactMode: toolStyle.redactMode,
+        });
       } else {
-        commitAnnotation(
-          pageIndex,
-          kind,
-          rect,
-          kind === 'highlight' ? 'Highlighted passage' : 'Marked region'
-        );
+        const defaultLabel =
+          kind === 'highlight'
+            ? 'Highlighted passage'
+            : kind === 'underline'
+              ? 'Underlined text'
+              : kind === 'strikeout'
+                ? 'Strikethrough'
+                : 'Shape markup';
+        commitAnnotation(pageIndex, kind, rect, defaultLabel);
       }
     },
-    [commitAnnotation]
+    [commitAnnotation, toolStyle]
   );
+
+  const handleMoveAnnotation = useCallback(
+    (id: string, dx: number, dy: number) => {
+      updateActiveTab((t) => ({
+        ...t,
+        dirty: true,
+        annotations: t.annotations.map((a) => {
+          if (a.id !== id) return a;
+          const nextRect: NormalizedRect = {
+            ...a.rect,
+            x: Math.max(0, Math.min(1 - a.rect.width, a.rect.x + dx)),
+            y: Math.max(0, Math.min(1 - a.rect.height, a.rect.y + dy)),
+          };
+          const actualDx = nextRect.x - a.rect.x;
+          const actualDy = nextRect.y - a.rect.y;
+          const nextPoints = a.points
+            ? a.points.map((stroke) =>
+                stroke.map((pt) => ({ x: pt.x + actualDx, y: pt.y + actualDy }))
+              )
+            : undefined;
+          return { ...a, rect: nextRect, points: nextPoints };
+        }),
+      }));
+    },
+    [updateActiveTab]
+  );
+
+  const handleDeleteAnnotation = useCallback(
+    (id: string) => {
+      updateActiveTab((t) => ({
+        ...t,
+        dirty: true,
+        annotations: t.annotations.filter((a) => a.id !== id),
+        undoStack: [
+          ...t.undoStack.slice(-24),
+          { label: 'Delete item', bytes: t.bytes, annotations: t.annotations },
+        ],
+        redoStack: [],
+      }));
+      if (selectedAnnotationId === id) {
+        setSelectedAnnotationId(null);
+      }
+    },
+    [selectedAnnotationId, updateActiveTab]
+  );
+
+  const handleEditAnnotationText = useCallback(
+    (id: string) => {
+      if (!activeTab) return;
+      const target = activeTab.annotations.find((a) => a.id === id);
+      if (!target) return;
+      if (target.kind === 'addtext' || target.kind === 'note' || target.kind === 'freetext') {
+        setPendingTextModal({
+          mode: 'edit',
+          existingId: target.id,
+          pageIndex: target.pageIndex,
+          kind: target.kind,
+          rect: target.rect,
+          text: target.content,
+        });
+      }
+    },
+    [activeTab]
+  );
+
+  const handlePlaceImageDataUrl = useCallback(
+    (dataUrl: string, label: string, width = 0.28, height = 0.1) => {
+      if (!activeTab) return;
+      commitAnnotation(
+        activeTab.currentPage - 1,
+        'image',
+        { x: 0.36, y: 0.42, width, height },
+        label,
+        { imageDataUrl: dataUrl }
+      );
+      showToast(`Placed ${label} on page ${activeTab.currentPage} (drag to reposition)`);
+    },
+    [activeTab, commitAnnotation, showToast]
+  );
+
+  const handleImageFileSelected = (files: FileList | null) => {
+    const file = files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        handlePlaceImageDataUrl(reader.result, file.name, 0.32, 0.2);
+      }
+    };
+    reader.readAsDataURL(file);
+  };
 
   const handleFilesSelected = async (files: FileList | null) => {
     if (!files) return;
@@ -571,7 +727,12 @@ export function App() {
   // Global keyboard shortcuts matching PdfCraft desktop
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      const inInput =
+        e.target instanceof HTMLInputElement ||
+        e.target instanceof HTMLTextAreaElement ||
+        e.target instanceof HTMLSelectElement;
       const mod = e.metaKey || e.ctrlKey;
+
       if (mod && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setPaletteOpen((v) => !v);
@@ -594,23 +755,40 @@ export function App() {
           e.preventDefault();
           handleSavePdf();
         }
-      } else if (mod && e.key.toLowerCase() === 'z') {
-        if (activeTab && !(e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement)) {
+      } else if (mod && e.key.toLowerCase() === 'z' && !inInput) {
+        if (activeTab) {
           e.preventDefault();
           if (e.shiftKey) handleRedo();
           else handleUndo();
+        }
+      } else if ((e.key === 'Delete' || e.key === 'Backspace') && !inInput) {
+        if (selectedAnnotationId) {
+          e.preventDefault();
+          handleDeleteAnnotation(selectedAnnotationId);
         }
       } else if (e.key === 'F4') {
         e.preventDefault();
         if (e.shiftKey) setToolsOpen((v) => !v);
         else setSideOpen((v) => !v);
-      } else if (e.key === 'Escape' && findOpen) {
-        setFindOpen(false);
+      } else if (e.key === 'Escape') {
+        if (findOpen) setFindOpen(false);
+        else if (drawTool !== 'select') setDrawTool('select');
+        else setSelectedAnnotationId(null);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [activeTab, findOpen, stepSearch, handleSavePdf, handleUndo, handleRedo]);
+  }, [
+    activeTab,
+    findOpen,
+    drawTool,
+    selectedAnnotationId,
+    stepSearch,
+    handleSavePdf,
+    handleUndo,
+    handleRedo,
+    handleDeleteAnnotation,
+  ]);
 
   const paletteCommands: PaletteCommand[] = [
     {
@@ -638,11 +816,39 @@ export function App() {
     },
     {
       id: 'file.save',
-      label: 'Save / Download PDF',
+      label: 'Download Edited PDF',
       category: 'File',
       shortcut: 'Ctrl+S',
       disabled: !activeTab,
       action: handleSavePdf,
+    },
+    {
+      id: 'edit.addtext',
+      label: 'Add text onto PDF page',
+      category: 'Edit',
+      disabled: !activeTab,
+      action: () => setDrawTool('addtext'),
+    },
+    {
+      id: 'edit.sign',
+      label: 'Sign document…',
+      category: 'Edit',
+      disabled: !activeTab,
+      action: () => setSignatureOpen(true),
+    },
+    {
+      id: 'edit.image',
+      label: 'Insert image onto PDF page…',
+      category: 'Edit',
+      disabled: !activeTab,
+      action: () => imageInputRef.current?.click(),
+    },
+    {
+      id: 'edit.redact',
+      label: 'Redact / Whiteout area',
+      category: 'Edit',
+      disabled: !activeTab,
+      action: () => setDrawTool('redact'),
     },
     {
       id: 'edit.find',
@@ -719,7 +925,6 @@ export function App() {
     },
   ];
 
-  // Build page list for active layout (continuous, single, two-up)
   const visiblePageRows: number[][] = useMemo(() => {
     if (!activeTab) return [];
     if (activeTab.layout === 'single') {
@@ -759,6 +964,16 @@ export function App() {
         className="hidden"
         onChange={(e) => {
           handleFilesSelected(e.target.files);
+          e.target.value = '';
+        }}
+      />
+      <input
+        ref={imageInputRef}
+        type="file"
+        accept="image/png,image/jpeg,.png,.jpg,.jpeg"
+        className="hidden"
+        onChange={(e) => {
+          handleImageFileSelected(e.target.files);
           e.target.value = '';
         }}
       />
@@ -841,6 +1056,8 @@ export function App() {
             onOpenSplit={() => setSplitOpen(true)}
             onOpenCombine={() => setCombineOpen(true)}
             onOpenProperties={() => setPropertiesOpen(true)}
+            onOpenSignature={() => setSignatureOpen(true)}
+            onInsertImage={() => imageInputRef.current?.click()}
             onOpenSideTab={(tab) => {
               setSideTab(tab);
               setSideOpen(true);
@@ -869,13 +1086,43 @@ export function App() {
           />
         ) : (
           <main className="flex-1 flex flex-col overflow-hidden relative">
-            {/* Document Sub-Toolbar */}
-            <div className="h-9 px-3 border-b border-zinc-300 dark:border-zinc-800 bg-[#e8e8ec] dark:bg-[#202025] flex items-center justify-between gap-2 text-xs select-none shrink-0">
+            {/* Always-Visible Desktop Editing Ribbon */}
+            {!activeTab.readMode && (
+              <EditingToolbar
+                tab={activeTab}
+                drawTool={drawTool}
+                toolStyle={toolStyle}
+                selectedAnnotation={selectedAnnotation}
+                onSetDrawTool={(tool) => {
+                  setDrawTool(tool);
+                  if (activeTab.mode === 'organize') {
+                    updateActiveTab((t) => ({ ...t, mode: 'read' }));
+                  }
+                }}
+                onChangeStyle={(patch) => setToolStyle((prev) => ({ ...prev, ...patch }))}
+                onOpenSignature={() => setSignatureOpen(true)}
+                onInsertImage={() => imageInputRef.current?.click()}
+                onRotateCurrentPage={() => handleRotatePages([activeTab.currentPage - 1], 90)}
+                onInsertBlankPage={handleInsertBlank}
+                onToggleOrganize={() =>
+                  updateActiveTab((t) => ({ ...t, mode: t.mode === 'organize' ? 'read' : 'organize' }))
+                }
+                onOpenSplit={() => setSplitOpen(true)}
+                onOpenCombine={() => setCombineOpen(true)}
+                onDeleteSelectedAnnotation={() =>
+                  selectedAnnotationId && handleDeleteAnnotation(selectedAnnotationId)
+                }
+                onSavePdf={handleSavePdf}
+              />
+            )}
+
+            {/* Document View Controls Bar */}
+            <div className="h-8 px-3 border-b border-zinc-300 dark:border-zinc-800 bg-[#e8e8ec] dark:bg-[#202025] flex items-center justify-between gap-2 text-xs select-none shrink-0">
               <div className="flex items-center gap-1.5">
                 <button
                   type="button"
                   onClick={() => updateActiveTab((t) => ({ ...t, mode: 'read' }))}
-                  className={`flex items-center gap-1 px-2 py-1 rounded transition-colors ${
+                  className={`flex items-center gap-1 px-2 py-0.5 rounded transition-colors ${
                     activeTab.mode === 'read'
                       ? 'bg-white dark:bg-[#2d2d34] shadow-2xs font-medium'
                       : 'text-zinc-600 dark:text-zinc-400 hover:bg-black/5 dark:hover:bg-white/5'
@@ -887,7 +1134,7 @@ export function App() {
                 <button
                   type="button"
                   onClick={() => updateActiveTab((t) => ({ ...t, mode: 'organize' }))}
-                  className={`flex items-center gap-1 px-2 py-1 rounded transition-colors ${
+                  className={`flex items-center gap-1 px-2 py-0.5 rounded transition-colors ${
                     activeTab.mode === 'organize'
                       ? 'bg-white dark:bg-[#2d2d34] shadow-2xs font-medium'
                       : 'text-zinc-600 dark:text-zinc-400 hover:bg-black/5 dark:hover:bg-white/5'
@@ -896,12 +1143,6 @@ export function App() {
                   <Columns2 className="w-3.5 h-3.5" />
                   <span>Organize pages</span>
                 </button>
-
-                {drawTool !== 'select' && (
-                  <span className="ml-2 px-2 py-0.5 rounded bg-[#b70228]/15 text-[#b70228] font-medium">
-                    Tool: {drawTool} (click/drag on page · Esc to cancel)
-                  </span>
-                )}
               </div>
 
               {/* Center Page & Zoom Controls */}
@@ -1127,15 +1368,21 @@ export function App() {
                           zoom={activeTab.zoom}
                           viewRotation={activeTab.viewRotation}
                           drawTool={drawTool}
+                          toolStyle={toolStyle}
                           annotations={activeTab.annotations}
                           selectedAnnotationId={selectedAnnotationId}
                           searchHighlightQuery={findOpen ? findQuery : ''}
                           onSelectAnnotation={(id) => {
                             setSelectedAnnotationId(id);
-                            setSideTab('comments');
-                            setSideOpen(true);
+                            if (id) {
+                              setSideTab('comments');
+                              setSideOpen(true);
+                            }
                           }}
                           onAddAnnotation={handleAddAnnotation}
+                          onMoveAnnotation={handleMoveAnnotation}
+                          onEditAnnotationText={handleEditAnnotationText}
+                          onDeleteAnnotation={handleDeleteAnnotation}
                           onVisible={(p) => {
                             if (activeTab.layout === 'continuous' && activeTab.currentPage !== p) {
                               updateActiveTab((t) => ({ ...t, currentPage: p }));
@@ -1153,9 +1400,10 @@ export function App() {
             <div className="h-6 px-3 border-t border-zinc-300 dark:border-zinc-800 bg-[#e6e6ea] dark:bg-[#1d1d21] flex items-center justify-between text-[11px] text-zinc-600 dark:text-zinc-400 select-none shrink-0">
               <span className="truncate">
                 {activeTab.name} · {activeTab.pageCount} pages · {formatBytes(activeTab.bytes.byteLength)}
+                {activeTab.annotations.length > 0 ? ` · ${activeTab.annotations.length} edits/notes` : ''}
               </span>
               <span>
-                {activeTab.metadata.pageSizeText} · {activeTab.dirty ? 'Unsaved edits' : 'Saved'}
+                {activeTab.metadata.pageSizeText} · {activeTab.dirty ? 'Unsaved edits (click Download PDF)' : 'Ready'}
               </span>
             </div>
           </main>
@@ -1205,13 +1453,7 @@ export function App() {
                 ),
               }));
             }}
-            onDeleteAnnotation={(id) => {
-              updateActiveTab((t) => ({
-                ...t,
-                dirty: true,
-                annotations: t.annotations.filter((a) => a.id !== id),
-              }));
-            }}
+            onDeleteAnnotation={handleDeleteAnnotation}
             onUpdateFormField={(name, value) => {
               updateActiveTab((t) => ({
                 ...t,
@@ -1258,35 +1500,71 @@ export function App() {
         onClose={() => setPropertiesOpen(false)}
         onSaveMetadata={handleSaveMetadata}
       />
+      <SignatureModal
+        open={signatureOpen}
+        onClose={() => setSignatureOpen(false)}
+        onApplySignature={(dataUrl) => handlePlaceImageDataUrl(dataUrl, 'Signature', 0.24, 0.08)}
+      />
       <AboutModal open={aboutOpen} onClose={() => setAboutOpen(false)} />
 
-      {/* Sticky Note / FreeText Input Modal */}
-      {pendingNoteModal && (
+      {/* Add / Edit Text, Sticky Note, or Callout Modal */}
+      {pendingTextModal && (
         <div
           className="fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-4"
-          onClick={() => setPendingNoteModal(null)}
+          onClick={() => setPendingTextModal(null)}
         >
           <div
             className="w-full max-w-sm rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-[#222227] shadow-2xl p-4 space-y-3 text-xs"
             onClick={(e) => e.stopPropagation()}
           >
             <h3 className="text-sm font-semibold">
-              {pendingNoteModal.kind === 'note' ? 'Add Sticky Note' : 'Add Text Callout'}
+              {pendingTextModal.mode === 'edit'
+                ? 'Edit Text'
+                : pendingTextModal.kind === 'addtext'
+                  ? 'Add Text to PDF'
+                  : pendingTextModal.kind === 'note'
+                    ? 'Add Sticky Note'
+                    : 'Add Text Callout'}
             </h3>
             <textarea
               autoFocus
               rows={3}
-              value={pendingNoteModal.text}
+              value={pendingTextModal.text}
               onChange={(e) =>
-                setPendingNoteModal((p) => (p ? { ...p, text: e.target.value } : null))
+                setPendingTextModal((p) => (p ? { ...p, text: e.target.value } : null))
               }
-              placeholder="Write your comment…"
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && pendingTextModal.text.trim()) {
+                  if (pendingTextModal.mode === 'edit' && pendingTextModal.existingId) {
+                    updateActiveTab((t) => ({
+                      ...t,
+                      dirty: true,
+                      annotations: t.annotations.map((a) =>
+                        a.id === pendingTextModal.existingId
+                          ? { ...a, content: pendingTextModal.text.trim() }
+                          : a
+                      ),
+                    }));
+                  } else {
+                    commitAnnotation(
+                      pendingTextModal.pageIndex,
+                      pendingTextModal.kind,
+                      pendingTextModal.rect,
+                      pendingTextModal.text.trim()
+                    );
+                  }
+                  setPendingTextModal(null);
+                }
+              }}
+              placeholder={
+                pendingTextModal.kind === 'addtext' ? 'Type text to place on page…' : 'Write your comment…'
+              }
               className="w-full p-2 rounded border border-zinc-300 dark:border-zinc-700 bg-transparent outline-none focus:border-[#b70228]"
             />
             <div className="flex justify-end gap-2">
               <button
                 type="button"
-                onClick={() => setPendingNoteModal(null)}
+                onClick={() => setPendingTextModal(null)}
                 className="px-3 py-1.5 rounded hover:bg-black/5 dark:hover:bg-white/5"
               >
                 Cancel
@@ -1294,19 +1572,30 @@ export function App() {
               <button
                 type="button"
                 onClick={() => {
-                  if (pendingNoteModal.text.trim()) {
-                    commitAnnotation(
-                      pendingNoteModal.pageIndex,
-                      pendingNoteModal.kind,
-                      pendingNoteModal.rect,
-                      pendingNoteModal.text.trim()
-                    );
+                  const val = pendingTextModal.text.trim();
+                  if (val) {
+                    if (pendingTextModal.mode === 'edit' && pendingTextModal.existingId) {
+                      updateActiveTab((t) => ({
+                        ...t,
+                        dirty: true,
+                        annotations: t.annotations.map((a) =>
+                          a.id === pendingTextModal.existingId ? { ...a, content: val } : a
+                        ),
+                      }));
+                    } else {
+                      commitAnnotation(
+                        pendingTextModal.pageIndex,
+                        pendingTextModal.kind,
+                        pendingTextModal.rect,
+                        val
+                      );
+                    }
                   }
-                  setPendingNoteModal(null);
+                  setPendingTextModal(null);
                 }}
                 className="px-3.5 py-1.5 rounded bg-[#b70228] hover:bg-[#9c0222] text-white font-medium"
               >
-                Add
+                {pendingTextModal.mode === 'edit' ? 'Update' : 'Place on Page'}
               </button>
             </div>
           </div>
@@ -1323,9 +1612,9 @@ export function App() {
             className="w-full max-w-sm rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-[#222227] shadow-2xl p-5 space-y-3 text-xs"
             onClick={(e) => e.stopPropagation()}
           >
-            <h3 className="text-sm font-semibold">Save changes to “{closingTabPrompt.name}”?</h3>
+            <h3 className="text-sm font-semibold">Download edited “{closingTabPrompt.name}”?</h3>
             <p className="text-zinc-600 dark:text-zinc-400">
-              Your changes will be lost if you close this tab without downloading a copy.
+              Your edits will be lost if you close this tab without downloading the edited PDF.
             </p>
             <div className="flex justify-end gap-2 pt-2">
               <button
@@ -1351,12 +1640,17 @@ export function App() {
                 onClick={async () => {
                   const target = closingTabPrompt;
                   setClosingTabPrompt(null);
-                  downloadBytes(target.bytes, target.name);
+                  try {
+                    const out = await exportEditedPdfBytes(target);
+                    downloadBytes(out, target.name);
+                  } catch {
+                    downloadBytes(target.bytes, target.name);
+                  }
                   forceCloseTab(target.id);
                 }}
                 className="px-3.5 py-1.5 rounded bg-[#b70228] hover:bg-[#9c0222] text-white font-medium"
               >
-                Save &amp; Close
+                Download &amp; Close
               </button>
             </div>
           </div>

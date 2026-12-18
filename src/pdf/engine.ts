@@ -453,8 +453,14 @@ export async function applyFormValuesToPdf(
   bytes: Uint8Array,
   fields: FormFieldItem[]
 ): Promise<Uint8Array> {
+  if (fields.length === 0) return bytes;
   const pdfDoc = await PDFDocument.load(bytes, { ignoreEncryption: true });
-  const form = pdfDoc.getForm();
+  let form;
+  try {
+    form = pdfDoc.getForm();
+  } catch {
+    return bytes;
+  }
   for (const item of fields) {
     try {
       const f = form.getField(item.name);
@@ -472,7 +478,32 @@ export async function applyFormValuesToPdf(
       // Ignore individual field errors
     }
   }
-  return await pdfDoc.save();
+  try {
+    return await pdfDoc.save({ updateFieldAppearances: true });
+  } catch {
+    return await pdfDoc.save({ updateFieldAppearances: false });
+  }
+}
+
+function hexToRgb(hex: string) {
+  const clean = hex.replace('#', '');
+  if (clean.length !== 6) return rgb(0.1, 0.1, 0.12);
+  const r = parseInt(clean.slice(0, 2), 16) / 255;
+  const g = parseInt(clean.slice(2, 4), 16) / 255;
+  const b = parseInt(clean.slice(4, 6), 16) / 255;
+  if (Number.isNaN(r) || Number.isNaN(g) || Number.isNaN(b)) return rgb(0.1, 0.1, 0.12);
+  return rgb(r, g, b);
+}
+
+function dataUrlToBytes(dataUrl: string): { bytes: Uint8Array; isPng: boolean } {
+  const isPng = dataUrl.startsWith('data:image/png');
+  const base64 = dataUrl.split(',')[1] ?? '';
+  const bin = atob(base64);
+  const arr = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) {
+    arr[i] = bin.charCodeAt(i);
+  }
+  return { bytes: arr, isPng };
 }
 
 export async function bakeAnnotationsToPdf(
@@ -481,7 +512,10 @@ export async function bakeAnnotationsToPdf(
 ): Promise<Uint8Array> {
   if (annotations.length === 0) return bytes;
   const pdfDoc = await PDFDocument.load(bytes, { ignoreEncryption: true });
-  const font = await pdfDoc.embedFont(StandardFonts.Helvetica);
+  const fontSans = await pdfDoc.embedFont(StandardFonts.Helvetica);
+  const fontSansBold = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
+  const fontSerif = await pdfDoc.embedFont(StandardFonts.TimesRoman);
+  const fontMono = await pdfDoc.embedFont(StandardFonts.Courier);
   const pages = pdfDoc.getPages();
 
   for (const ann of annotations) {
@@ -489,55 +523,164 @@ export async function bakeAnnotationsToPdf(
     if (!page) continue;
     const { width, height } = page.getSize();
     const x = ann.rect.x * width;
-    const w = Math.max(12, ann.rect.width * width);
-    const h = Math.max(12, ann.rect.height * height);
+    const w = Math.max(8, ann.rect.width * width);
+    const h = Math.max(8, ann.rect.height * height);
     const y = height - (ann.rect.y * height + h);
+    const color = hexToRgb(ann.color || '#b70228');
 
-    if (ann.kind === 'highlight') {
-      page.drawRectangle({
-        x,
-        y,
-        width: w,
-        height: h,
-        color: rgb(0.98, 0.85, 0.25),
-        opacity: 0.35,
-      });
-    } else if (ann.kind === 'square') {
-      page.drawRectangle({
-        x,
-        y,
-        width: w,
-        height: h,
-        borderColor: rgb(0.72, 0.01, 0.16),
-        borderWidth: 1.5,
-      });
-    } else if (ann.kind === 'freetext') {
-      page.drawRectangle({
-        x,
-        y,
-        width: Math.max(w, 120),
-        height: Math.max(h, 24),
-        color: rgb(0.99, 0.97, 0.91),
-        borderColor: rgb(0.72, 0.01, 0.16),
-        borderWidth: 0.75,
-      });
-      page.drawText(ann.content.slice(0, 80), {
-        x: x + 6,
-        y: y + Math.max(h, 24) - 14,
-        size: 10,
-        font,
-        color: rgb(0.1, 0.12, 0.18),
-      });
-    } else if (ann.kind === 'note') {
-      page.drawRectangle({
-        x,
-        y: y + h - 18,
-        width: 18,
-        height: 18,
-        color: rgb(0.95, 0.75, 0.18),
-        borderColor: rgb(0.55, 0.38, 0.05),
-        borderWidth: 1,
-      });
+    try {
+      if (ann.kind === 'addtext') {
+        const size = ann.fontSize ?? 14;
+        const font =
+          ann.fontFamily === 'serif'
+            ? fontSerif
+            : ann.fontFamily === 'mono'
+              ? fontMono
+              : fontSans;
+        const lines = (ann.content || '').split('\n');
+        let lineY = height - ann.rect.y * height - size;
+        for (const line of lines) {
+          page.drawText(line, {
+            x,
+            y: lineY,
+            size,
+            font,
+            color,
+          });
+          lineY -= size * 1.25;
+        }
+      } else if (ann.kind === 'highlight') {
+        page.drawRectangle({
+          x,
+          y,
+          width: w,
+          height: h,
+          color: hexToRgb(ann.color || '#fde047'),
+          opacity: 0.35,
+        });
+      } else if (ann.kind === 'underline') {
+        page.drawLine({
+          start: { x, y },
+          end: { x: x + w, y },
+          thickness: ann.strokeWidth ?? 1.75,
+          color,
+        });
+      } else if (ann.kind === 'strikeout') {
+        page.drawLine({
+          start: { x, y: y + h / 2 },
+          end: { x: x + w, y: y + h / 2 },
+          thickness: ann.strokeWidth ?? 1.75,
+          color,
+        });
+      } else if (ann.kind === 'square') {
+        page.drawRectangle({
+          x,
+          y,
+          width: w,
+          height: h,
+          borderColor: color,
+          borderWidth: ann.strokeWidth ?? 2,
+        });
+      } else if (ann.kind === 'circle') {
+        page.drawEllipse({
+          x: x + w / 2,
+          y: y + h / 2,
+          xScale: w / 2,
+          yScale: h / 2,
+          borderColor: color,
+          borderWidth: ann.strokeWidth ?? 2,
+        });
+      } else if (ann.kind === 'redact') {
+        const fill = ann.redactMode === 'white' ? rgb(1, 1, 1) : rgb(0.05, 0.05, 0.07);
+        page.drawRectangle({
+          x,
+          y,
+          width: w,
+          height: h,
+          color: fill,
+        });
+      } else if (ann.kind === 'stamp') {
+        const label = ann.stampLabel || ann.content || 'APPROVED';
+        const stampColor =
+          label === 'CONFIDENTIAL'
+            ? rgb(0.72, 0.01, 0.16)
+            : label === 'APPROVED'
+              ? rgb(0.08, 0.5, 0.24)
+              : label === 'DRAFT'
+                ? rgb(0.15, 0.38, 0.72)
+                : rgb(0.55, 0.35, 0.05);
+        page.drawRectangle({
+          x,
+          y,
+          width: Math.max(w, 100),
+          height: Math.max(h, 28),
+          borderColor: stampColor,
+          borderWidth: 2,
+          color: rgb(1, 1, 1),
+          opacity: 0.9,
+        });
+        page.drawText(label, {
+          x: x + 10,
+          y: y + Math.max(h, 28) / 2 - 5,
+          size: 13,
+          font: fontSansBold,
+          color: stampColor,
+        });
+      } else if (ann.kind === 'ink' && ann.points) {
+        const thickness = ann.strokeWidth ?? 2.5;
+        for (const stroke of ann.points) {
+          for (let i = 1; i < stroke.length; i++) {
+            const p0 = stroke[i - 1];
+            const p1 = stroke[i];
+            page.drawLine({
+              start: { x: p0.x * width, y: height - p0.y * height },
+              end: { x: p1.x * width, y: height - p1.y * height },
+              thickness,
+              color,
+            });
+          }
+        }
+      } else if (ann.kind === 'image' && ann.imageDataUrl) {
+        const { bytes: imgBytes, isPng } = dataUrlToBytes(ann.imageDataUrl);
+        const embedded = isPng ? await pdfDoc.embedPng(imgBytes) : await pdfDoc.embedJpg(imgBytes);
+        page.drawImage(embedded, {
+          x,
+          y,
+          width: w,
+          height: h,
+        });
+      } else if (ann.kind === 'freetext') {
+        const boxW = Math.max(w, 120);
+        const boxH = Math.max(h, 26);
+        page.drawRectangle({
+          x,
+          y,
+          width: boxW,
+          height: boxH,
+          color: rgb(0.99, 0.97, 0.91),
+          borderColor: color,
+          borderWidth: 1,
+        });
+        page.drawText(ann.content.slice(0, 120), {
+          x: x + 6,
+          y: y + boxH - 15,
+          size: ann.fontSize ?? 11,
+          font: fontSans,
+          color: rgb(0.1, 0.12, 0.18),
+        });
+      } else if (ann.kind === 'note') {
+        page.drawRectangle({
+          x: Math.max(4, x - 9),
+          y: Math.max(4, height - ann.rect.y * height - 9),
+          width: 18,
+          height: 18,
+          color: rgb(0.95, 0.75, 0.18),
+          borderColor: rgb(0.55, 0.38, 0.05),
+          borderWidth: 1,
+        });
+      }
+    } catch {
+      // Skip any problematic annotation without aborting save
     }
   }
 
