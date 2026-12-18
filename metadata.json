@@ -1,0 +1,5 @@
+{
+  "name": "PdfCraft",
+  "description": "The PDF workbench: read, organize, combine, split, annotate, fill forms, and inspect PDFs directly in your browser.",
+  "requestFramePermissions": []
+}
